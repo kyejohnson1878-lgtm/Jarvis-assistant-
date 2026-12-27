@@ -23,4 +23,136 @@ $('saveSettings').onclick=()=>{apiUrl=$('apiUrl').value.trim().replace(/\/$/,'')
 function saveReminders(){localStorage.setItem('jv_reminders',JSON.stringify(reminders));renderReminders()}function renderReminders(){let box=$('reminders');box.replaceChildren();if(!reminders.length){box.textContent='No reminders yet.';return}reminders.sort((a,b)=>a.when-b.when).forEach(r=>{let line=document.createElement('div');line.className='reminder';let span=document.createElement('span');span.textContent=r.text+' · '+new Date(r.when).toLocaleString('en-GB');let del=document.createElement('button');del.className='secondary';del.textContent='Remove';del.onclick=()=>{reminders=reminders.filter(x=>x.id!==r.id);saveReminders()};line.append(span,del);box.append(line)})}$('reminderForm').onsubmit=e=>{e.preventDefault();let text=$('reminderText').value.trim(),when=new Date($('reminderWhen').value).getTime();if(!text||!Number.isFinite(when)||when<=Date.now()){reply('Please choose a reminder and a future date and time.');return}reminders.push({id:crypto.randomUUID(),text,when,done:false});saveReminders();$('reminderText').value='';$('reminderWhen').value='';reply('Reminder saved: '+text+'. Keep J.A.R.V.I.S. open so it can check the reminder.')};function check(){let now=Date.now(),changed=false;for(let r of reminders){if(!r.done&&r.when<=now){r.done=true;changed=true;reply('Reminder: '+r.text);if('Notification'in window&&Notification.permission==='granted')try{new Notification('J.A.R.V.I.S. reminder',{body:r.text})}catch{}}}if(changed)saveReminders()}setInterval(check,12000);renderReminders();
 let recognition=null;$('mic').onclick=()=>{let SR=window.SpeechRecognition||window.webkitSpeechRecognition;if(!SR){reply('Speech recognition is unavailable in this browser. Try Chrome and check microphone permissions.');return}try{recognition?.stop();recognition=new SR();recognition.lang='en-GB';recognition.interimResults=false;recognition.maxAlternatives=1;recognition.onstart=()=>{$('core').classList.add('listening');status('LISTENING...');$('mic').textContent='LISTENING...'};recognition.onresult=e=>send(e.results[0][0].transcript);recognition.onerror=()=>reply('I could not access speech recognition. Check microphone permission and try again.');recognition.onend=()=>{$('core').classList.remove('listening');$('mic').textContent='🎙  TAP TO SPEAK';if($('status').textContent==='LISTENING...')status('SYSTEM STANDBY')};recognition.start()}catch{reply('The microphone could not start. Please try again.')}};
 if('serviceWorker'in navigator&&location.protocol.startsWith('http'))addEventListener('load',()=>navigator.serviceWorker.register('./sw.js').catch(()=>{}));
+  // ===================================
+// JARVIS HANDS-FREE LISTENING MODE
+// ===================================
+
+let handsFree = false;
+let handsFreeRecognition = null;
+let handsFreeRestart = null;
+
+const handsFreeButton = document.createElement('button');
+handsFreeButton.id = 'handsFreeButton';
+handsFreeButton.className = 'secondary';
+handsFreeButton.textContent = '🎙 HEY JARVIS MODE: OFF';
+handsFreeButton.style.width = '100%';
+handsFreeButton.style.marginTop = '10px';
+
+$('mic').insertAdjacentElement('afterend', handsFreeButton);
+
+function stopHandsFree() {
+  handsFree = false;
+  clearTimeout(handsFreeRestart);
+
+  if (handsFreeRecognition) {
+    handsFreeRecognition.onend = null;
+    handsFreeRecognition.stop();
+    handsFreeRecognition = null;
+  }
+
+  handsFreeButton.textContent = '🎙 HEY JARVIS MODE: OFF';
+  status('SYSTEM STANDBY');
+}
+
+function startHandsFree() {
+  if (!handsFree || document.hidden) return;
+
+  const SR = window.SpeechRecognition ||
+             window.webkitSpeechRecognition;
+
+  if (!SR) {
+    stopHandsFree();
+    reply('Hands-free speech recognition is unavailable.');
+    return;
+  }
+
+  try {
+    handsFreeRecognition = new SR();
+    handsFreeRecognition.lang = 'en-GB';
+    handsFreeRecognition.continuous = true;
+    handsFreeRecognition.interimResults = false;
+    handsFreeRecognition.maxAlternatives = 1;
+
+    handsFreeRecognition.onstart = () => {
+      status('WAITING FOR HEY JARVIS');
+      $('core').classList.add('listening');
+    };
+
+    handsFreeRecognition.onresult = event => {
+      const result = event.results[event.results.length - 1];
+      if (!result.isFinal) return;
+
+      const words = result[0].transcript.trim();
+      const match = words.match(
+        /\b(?:hey|hi)\s+jarvis\b[,. ]*(.*)/i
+      );
+
+      if (match) {
+        const command = match[1].trim();
+
+        handsFreeRecognition.stop();
+
+        if (command) {
+          send(command).finally(() => {
+            waitForSpeech();
+          });
+        } else {
+          reply('Yes. How may I assist you?');
+          waitForSpeech();
+        }
+      }
+    };
+
+    handsFreeRecognition.onerror = event => {
+      if (event.error === 'not-allowed') {
+        stopHandsFree();
+        reply('Microphone permission was denied.');
+      }
+    };
+
+    handsFreeRecognition.onend = () => {
+      $('core').classList.remove('listening');
+
+      if (handsFree && !document.hidden) {
+        handsFreeRestart = setTimeout(startHandsFree, 1000);
+      }
+    };
+
+    handsFreeRecognition.start();
+
+  } catch (error) {
+    handsFreeRestart = setTimeout(startHandsFree, 1500);
+  }
+}
+
+function waitForSpeech() {
+  if (!handsFree) return;
+
+  if ('speechSynthesis' in window &&
+      speechSynthesis.speaking) {
+    setTimeout(waitForSpeech, 500);
+    return;
+  }
+
+  handsFreeRestart = setTimeout(startHandsFree, 1200);
+}
+
+handsFreeButton.onclick = () => {
+  if (handsFree) {
+    stopHandsFree();
+    return;
+  }
+
+  handsFree = true;
+  handsFreeButton.textContent = '🔴 HEY JARVIS MODE: ON';
+  startHandsFree();
+};
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && handsFreeRecognition) {
+    handsFreeRecognition.stop();
+  } else if (handsFree && !handsFreeRecognition) {
+    handsFreeRestart = setTimeout(startHandsFree, 1000);
+  }
+}
 </script></body></html>
